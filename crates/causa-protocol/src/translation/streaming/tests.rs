@@ -1636,3 +1636,110 @@ fn responses_reasoning_summary_keeps_ordering_closure_and_limits() {
         ModelInvokeErrorKind::Undecodable
     );
 }
+
+#[test]
+fn chat_streams_reasoning_delta_in_real_time_and_matches_batch() {
+    let events = [
+        json!({"id":"chat-reason","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"step 1; "},"finish_reason":null}]}),
+        json!({"id":"chat-reason","choices":[{"index":0,"delta":{"reasoning_content":""},"finish_reason":null}]}),
+        json!({"id":"chat-reason","choices":[{"index":0,"delta":{"reasoning_content":null},"finish_reason":null}]}),
+        json!({"id":"chat-reason","choices":[{"index":0,"delta":{"reasoning_content":"step 2","content":"Answer: "},"finish_reason":null}]}),
+        json!({"id":"chat-reason","choices":[{"index":0,"delta":{"content":"42","tool_calls":[{"index":0,"id":"c0","type":"function","function":{"name":"lookup","arguments":"{\"k\":1}"}}]},"finish_reason":null}]}),
+        json!({"id":"chat-reason","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"completion_tokens_details":{"reasoning_tokens":5}}}),
+    ];
+    let mut bytes = wire(&events);
+    bytes.extend_from_slice(b"data: [DONE]\n\n");
+    let expected = parse_openai_chat_response(&json!({
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "reasoning_content": "step 1; step 2",
+                "content": "Answer: 42",
+                "tool_calls": [{
+                    "id": "c0",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{\"k\":1}"}
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }],
+        "usage": {
+            "prompt_tokens": 12,
+            "completion_tokens": 8,
+            "completion_tokens_details": {"reasoning_tokens": 5}
+        }
+    }))
+    .unwrap();
+    let deltas = paired(Protocol::OpenAiChatCompletions, &bytes, &expected);
+    let reasoning: Vec<&str> = deltas
+        .iter()
+        .filter_map(|d| match d {
+            StreamDelta::ReasoningDelta { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, ["step 1; ", "step 2"]);
+    let done_pos = deltas
+        .iter()
+        .position(|d| matches!(d, StreamDelta::Done { .. }))
+        .unwrap();
+    let last_reasoning_pos = deltas
+        .iter()
+        .rposition(|d| matches!(d, StreamDelta::ReasoningDelta { .. }))
+        .unwrap();
+    assert!(last_reasoning_pos < done_pos);
+}
+
+#[test]
+fn chat_reasoning_delta_enforces_type_and_stream_limits() {
+    for bad in [json!(42), json!({"text": "bad"}), json!(["bad"])] {
+        let events =
+            [json!({"id": "c", "choices": [{"index": 0, "delta": {"reasoning_content": bad}}]})];
+        assert_eq!(
+            fail(Protocol::OpenAiChatCompletions, &events),
+            ModelInvokeErrorKind::Undecodable
+        );
+    }
+
+    // Combined text + reasoning + tool call in one event shares `max_pending_deltas`.
+    let combined = [json!({
+        "id": "c",
+        "choices": [{
+            "index": 0,
+            "delta": {
+                "reasoning_content": "think",
+                "content": "hi",
+                "tool_calls": [{"index": 0, "id": "c0", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
+            }
+        }]
+    })];
+    let err = collect(
+        Protocol::OpenAiChatCompletions,
+        &wire(&combined),
+        usize::MAX,
+        StreamLimits {
+            max_pending_deltas: 2,
+            ..StreamLimits::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ModelInvokeErrorKind::Undecodable);
+
+    // Byte ceiling rejects oversized `reasoning_content` without emitting Done.
+    let too_long = [json!({
+        "id": "c",
+        "choices": [{"index": 0, "delta": {"reasoning_content": "0123456789abcdef"}}]
+    })];
+    let err = collect(
+        Protocol::OpenAiChatCompletions,
+        &wire(&too_long),
+        usize::MAX,
+        StreamLimits {
+            max_total_bytes: 20,
+            ..StreamLimits::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ModelInvokeErrorKind::Undecodable);
+}

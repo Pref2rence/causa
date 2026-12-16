@@ -149,6 +149,11 @@ impl Chat {
                     .ok_or_else(|| undecodable("Chat reasoning_content delta must be a string"))?;
                 self.budget.add(reasoning.len())?;
                 self.reasoning.push_str(reasoning);
+                if !reasoning.is_empty() {
+                    deltas.push(StreamDelta::ReasoningDelta {
+                        delta: reasoning.into(),
+                    });
+                }
             }
             if delta.contains_key("function_call") {
                 return Err(undecodable("Chat legacy function_call is unsupported"));
@@ -232,10 +237,10 @@ impl Chat {
                         name_delta: name.map(Into::into),
                         arguments_delta: args.map(Into::into),
                     });
-                    if deltas.len() > self.budget.limits.max_pending_deltas {
-                        return Err(undecodable("Chat exceeds max_pending_deltas"));
-                    }
                 }
+            }
+            if deltas.len() > self.budget.limits.max_pending_deltas {
+                return Err(undecodable("Chat exceeds max_pending_deltas"));
             }
             for (key, value) in delta {
                 if matches!(

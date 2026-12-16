@@ -50,6 +50,12 @@ format without a compatibility adapter or data converter. In the earlier
 
 ### Fixed
 
+- The OpenAI Chat Completions stream decoder now emits
+  `StreamDelta::ReasoningDelta` in real time as non-empty
+  `choices[].delta.reasoning_content` fragments arrive (matching Anthropic and
+  Responses), enforces `StreamLimits::max_pending_deltas` across all deltas
+  collected from a choice event, and keeps assembled `Done` outputs and
+  `replay_reasoning_content` behavior unchanged.
 - The OpenAI Responses stream decoder accepts `response.reasoning_summary_text.delta`,
   `response.reasoning_summary_text.done`, and `response.reasoning_summary_part.done`
   on an open `reasoning` item when a compatible server omits the preceding

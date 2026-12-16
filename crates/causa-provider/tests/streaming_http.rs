@@ -882,3 +882,116 @@ async fn invalid_stream_limits_fail_before_http() {
     assert_eq!(error.kind, ModelInvokeErrorKind::InvalidRequest);
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn chat_wiremock_streams_reasoning_before_done_and_replays_round_two() {
+    let server = wiremock::MockServer::start().await;
+    let sse_round1 = concat!(
+        "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"think A \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"think B\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_raw(sse_round1, "text/event-stream"),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let sse_round2 = concat!(
+        "data: {\"id\":\"chat-2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pong\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_raw(sse_round2, "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+
+    let gateway =
+        OpenAiChatCompletionsGateway::new("test").with_base_url(format!("{}/v1", server.uri()));
+    let mut stream1 = gateway.stream(&request(), &control()).await.unwrap();
+    let mut seen_before_done = Vec::new();
+    let mut done_output = None;
+    while let Some(delta) = stream1.next().await {
+        match delta {
+            StreamDelta::ReasoningDelta { delta } => {
+                assert!(done_output.is_none());
+                seen_before_done.push(delta);
+            }
+            StreamDelta::Done { final_output } => done_output = Some(final_output),
+            _ => {}
+        }
+    }
+    assert_eq!(seen_before_done, ["think A ", "think B"]);
+    let output1 = done_output.expect("round 1 Done");
+    assert_eq!(
+        output1.reasoning.as_ref().map(|r| r.text.as_str()),
+        Some("think A think B")
+    );
+
+    // Replay round 1 output and a tool result into round 2 (`replay_reasoning_content = true`).
+    let mut context = causa_kernel::Context::from_blocks(request().frame.blocks).unwrap();
+    let ids: Vec<_> = (200u128..200 + output1.response.block_count() as u128)
+        .map(|n| causa_kernel::BlockId::new(uuid::Uuid::from_u128(n)))
+        .collect();
+    context
+        .edit()
+        .append(
+            output1
+                .response
+                .to_blocks(output1.stop_reason, &ids)
+                .unwrap(),
+        )
+        .commit()
+        .unwrap();
+    let call_id = context
+        .blocks()
+        .iter()
+        .find_map(|b| match b.content() {
+            causa_kernel::BlockContent::ToolCall(_) => Some(b.id()),
+            _ => None,
+        })
+        .unwrap();
+    context
+        .edit()
+        .append([causa_kernel::ContextBlock::new(
+            causa_kernel::BlockId::new(uuid::Uuid::from_u128(300)),
+            causa_kernel::BlockContent::ToolResult(causa_kernel::ToolResultPayload::new(
+                call_id,
+                causa_kernel::ToolResultStatus::Succeeded,
+                causa_kernel::ToolOutput::new(json!("ok")),
+            )),
+            causa_kernel::BlockMeta::default(),
+        )])
+        .commit()
+        .unwrap();
+
+    let req2 = ModelRequest::new(
+        InvocationId {
+            turn_id: TurnId::new("stream-http"),
+            round_id: RoundId(1),
+        },
+        ContextFrame {
+            blocks: context.blocks().to_vec(),
+        },
+        ModelRef::new("test-model"),
+    );
+    let mut stream2 = gateway.stream(&req2, &control()).await.unwrap();
+    let mut final_text = String::new();
+    while let Some(delta) = stream2.next().await {
+        if let StreamDelta::Done { final_output } = delta {
+            final_text = final_output.response.text();
+        }
+    }
+    assert_eq!(final_text, "pong");
+
+    let recorded = server.received_requests().await.unwrap();
+    assert_eq!(recorded.len(), 2);
+    let body2: Value = serde_json::from_slice(&recorded[1].body).unwrap();
+    assert_eq!(body2["messages"][1]["reasoning_content"], "think A think B");
+}
