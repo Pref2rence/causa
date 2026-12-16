@@ -1,5 +1,5 @@
-use super::state::Responses;
-use crate::translation::streaming::common::{index, string, undecodable};
+use super::state::{Item, Responses};
+use crate::translation::streaming::common::{Budget, index, string, undecodable};
 use causa_kernel::{ModelInvokeError, StreamDelta};
 use serde_json::Value;
 
@@ -95,14 +95,14 @@ impl Responses {
                     }
                     "response.reasoning_summary_text.delta" => {
                         let i = index(value, "summary_index")?;
-                        if item.kind != "reasoning"
-                            || !item.summaries.contains(&i)
-                            || item.closed_summaries.contains(&i)
-                        {
-                            return Err(undecodable(
-                                "Responses reasoning delta outside open summary",
-                            ));
-                        }
+                        Self::open_summary(
+                            item,
+                            i,
+                            &mut self.parts,
+                            &self.budget,
+                            true,
+                            "Responses reasoning delta outside open summary",
+                        )?;
                         deltas.push(StreamDelta::ReasoningDelta {
                             delta: delta.into(),
                         });
@@ -152,9 +152,15 @@ impl Responses {
                 let item = Self::item(&mut self.items, value)?;
                 if kind == "response.reasoning_summary_text.done" {
                     let i = index(value, "summary_index")?;
-                    if !item.summaries.contains(&i) || !item.closed_summaries.insert(i) {
-                        return Err(undecodable("Responses invalid summary done order"));
-                    }
+                    Self::open_summary(
+                        item,
+                        i,
+                        &mut self.parts,
+                        &self.budget,
+                        true,
+                        "Responses invalid summary done order",
+                    )?;
+                    item.closed_summaries.insert(i);
                     self.budget.add(string(value, "text")?.len())?;
                 } else {
                     let i = index(value, "content_index")?;
@@ -188,9 +194,17 @@ impl Responses {
                     item.closed_parts.insert(i);
                 } else {
                     let i = index(value, "summary_index")?;
-                    if !item.summaries.contains(&i) || string(part, "type")? != "summary_text" {
+                    if string(part, "type")? != "summary_text" {
                         return Err(undecodable("Responses invalid completed summary"));
                     }
+                    Self::open_summary(
+                        item,
+                        i,
+                        &mut self.parts,
+                        &self.budget,
+                        false,
+                        "Responses invalid completed summary",
+                    )?;
                     string(part, "text")?;
                     if !item.completed_summaries.insert(i) {
                         return Err(undecodable("Responses duplicate completed summary part"));
@@ -202,6 +216,33 @@ impl Responses {
             _ => unreachable!("content event dispatch"),
         }
         Ok(deltas)
+    }
+
+    /// Ensures `summary_index` is registered on a `reasoning` item, opening the
+    /// next sequential index implicitly when a compatible server omits
+    /// `response.reasoning_summary_part.added`.
+    fn open_summary(
+        item: &mut Item,
+        summary_index: usize,
+        parts: &mut usize,
+        budget: &Budget,
+        reject_closed: bool,
+        err: &'static str,
+    ) -> Result<(), ModelInvokeError> {
+        if item.kind != "reasoning"
+            || (reject_closed && item.closed_summaries.contains(&summary_index))
+        {
+            return Err(undecodable(err));
+        }
+        if !item.summaries.contains(&summary_index) {
+            if summary_index != item.summaries.len() {
+                return Err(undecodable(err));
+            }
+            budget.item(*parts)?;
+            item.summaries.insert(summary_index);
+            *parts += 1;
+        }
+        Ok(())
     }
 }
 

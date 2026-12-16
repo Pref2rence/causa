@@ -48,6 +48,15 @@ format without a compatibility adapter or data converter. In the earlier
   `citations_delta` deltas are applied to the open text block, and server tool
   result blocks are preserved as sealed material.
 
+### Fixed
+
+- The OpenAI Responses stream decoder accepts `response.reasoning_summary_text.delta`,
+  `response.reasoning_summary_text.done`, and `response.reasoning_summary_part.done`
+  on an open `reasoning` item when a compatible server omits the preceding
+  `response.reasoning_summary_part.added` event, implicitly opening the next
+  sequential `summary_index` under the existing item-kind, closure, order, and
+  `StreamLimits::max_items` checks.
+
 ## [0.3.0] - 2026-11-23
 
 ### Breaking

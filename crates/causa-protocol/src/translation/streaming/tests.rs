@@ -1490,3 +1490,149 @@ fn pt6_chat_and_responses_streaming_match_non_stream() {
         assert_eq!(u.output_tokens, 20);
     }
 }
+
+#[test]
+fn responses_reasoning_summary_opens_implicitly_without_summary_part_added() {
+    let response = json!({
+        "id": "r_implicit",
+        "status": "completed",
+        "output": [
+            {
+                "type": "reasoning",
+                "id": "reason",
+                "summary": [
+                    {"type": "summary_text", "text": "step one"},
+                    {"type": "summary_text", "text": "step two"}
+                ]
+            },
+            {
+                "type": "message",
+                "id": "m0",
+                "content": [{"type": "output_text", "text": "done"}]
+            }
+        ],
+        "usage": {"input_tokens": 5, "output_tokens": 4}
+    });
+    let expected = parse_openai_responses_output(&response).unwrap();
+
+    // Event 4 jumps straight to `reasoning_summary_text.delta` without `summary_part.added`,
+    // followed by a second summary index that also omits `summary_part.done`.
+    let events = [
+        json!({"type": "response.created", "response": {"id": "r_implicit", "status": "in_progress"}}),
+        json!({"type": "response.in_progress", "response": {"id": "r_implicit", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "reason", "summary": []}}),
+        json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "item_id": "reason", "summary_index": 0, "delta": "step "}),
+        json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "item_id": "reason", "summary_index": 0, "delta": "one"}),
+        json!({"type": "response.reasoning_summary_text.done", "output_index": 0, "item_id": "reason", "summary_index": 0, "text": "step one"}),
+        json!({"type": "response.reasoning_summary_part.done", "output_index": 0, "item_id": "reason", "summary_index": 1, "part": {"type": "summary_text", "text": "step two"}}),
+        json!({"type": "response.output_item.done", "output_index": 0, "item": response["output"][0]}),
+        json!({"type": "response.output_item.added", "output_index": 1, "item": {"type": "message", "id": "m0", "content": []}}),
+        json!({"type": "response.content_part.added", "output_index": 1, "item_id": "m0", "content_index": 0, "part": {"type": "output_text", "text": ""}}),
+        json!({"type": "response.output_text.delta", "output_index": 1, "item_id": "m0", "content_index": 0, "delta": "done"}),
+        json!({"type": "response.output_item.done", "output_index": 1, "item": response["output"][1]}),
+        json!({"type": "response.completed", "response": response}),
+    ];
+    let deltas = paired(Protocol::OpenAiResponses, &wire(&events), &expected);
+    let reasoning: Vec<_> = deltas
+        .iter()
+        .filter_map(|delta| match delta {
+            StreamDelta::ReasoningDelta { delta } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, ["step ", "one"]);
+
+    // Direct `reasoning_summary_text.done` without `.delta` or `.added` also works.
+    let direct_done = [
+        json!({"type": "response.created", "response": {"id": "r_implicit", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "reason", "summary": []}}),
+        json!({"type": "response.reasoning_summary_text.done", "output_index": 0, "item_id": "reason", "summary_index": 0, "text": "step one"}),
+        json!({"type": "response.reasoning_summary_text.done", "output_index": 0, "item_id": "reason", "summary_index": 1, "text": "step two"}),
+        json!({"type": "response.output_item.done", "output_index": 0, "item": response["output"][0]}),
+        json!({"type": "response.output_item.added", "output_index": 1, "item": {"type": "message", "id": "m0", "content": []}}),
+        json!({"type": "response.content_part.added", "output_index": 1, "item_id": "m0", "content_index": 0, "part": {"type": "output_text", "text": "done"}}),
+        json!({"type": "response.completed", "response": response}),
+    ];
+    paired(Protocol::OpenAiResponses, &wire(&direct_done), &expected);
+}
+
+#[test]
+fn responses_reasoning_summary_keeps_ordering_closure_and_limits() {
+    let undecodable = |events: &[Value]| {
+        assert_eq!(
+            fail(Protocol::OpenAiResponses, events),
+            ModelInvokeErrorKind::Undecodable,
+            "{events:#?}"
+        );
+    };
+
+    // Summary delta on a message item stays Undecodable.
+    undecodable(&[
+        json!({"type": "response.created", "response": {"id": "r", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "message", "id": "m0", "content": []}}),
+        json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "item_id": "m0", "summary_index": 0, "delta": "bad"}),
+    ]);
+
+    // Out-of-order summary index (`1` before `0`) stays Undecodable.
+    undecodable(&[
+        json!({"type": "response.created", "response": {"id": "r", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs", "summary": []}}),
+        json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "item_id": "rs", "summary_index": 1, "delta": "skip"}),
+    ]);
+
+    // Summary delta after `reasoning_summary_text.done` stays Undecodable.
+    undecodable(&[
+        json!({"type": "response.created", "response": {"id": "r", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs", "summary": []}}),
+        json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "item_id": "rs", "summary_index": 0, "delta": "ok"}),
+        json!({"type": "response.reasoning_summary_text.done", "output_index": 0, "item_id": "rs", "summary_index": 0, "text": "ok"}),
+        json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "item_id": "rs", "summary_index": 0, "delta": "late"}),
+    ]);
+
+    // Duplicate `reasoning_summary_text.done` stays Undecodable.
+    undecodable(&[
+        json!({"type": "response.created", "response": {"id": "r", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs", "summary": []}}),
+        json!({"type": "response.reasoning_summary_text.done", "output_index": 0, "item_id": "rs", "summary_index": 0, "text": "ok"}),
+        json!({"type": "response.reasoning_summary_text.done", "output_index": 0, "item_id": "rs", "summary_index": 0, "text": "ok"}),
+    ]);
+
+    // Duplicate `reasoning_summary_part.done` stays Undecodable.
+    undecodable(&[
+        json!({"type": "response.created", "response": {"id": "r", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs", "summary": []}}),
+        json!({"type": "response.reasoning_summary_part.done", "output_index": 0, "item_id": "rs", "summary_index": 0, "part": {"type": "summary_text", "text": "ok"}}),
+        json!({"type": "response.reasoning_summary_part.done", "output_index": 0, "item_id": "rs", "summary_index": 0, "part": {"type": "summary_text", "text": "ok"}}),
+    ]);
+
+    // Late `reasoning_summary_part.added` for an already implicitly opened index fails.
+    undecodable(&[
+        json!({"type": "response.created", "response": {"id": "r", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs", "summary": []}}),
+        json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "item_id": "rs", "summary_index": 0, "delta": "ok"}),
+        json!({"type": "response.reasoning_summary_part.added", "output_index": 0, "item_id": "rs", "summary_index": 0, "part": {"type": "summary_text", "text": ""}}),
+    ]);
+
+    // Implicit summary opening still counts toward `StreamLimits::max_items`.
+    let limit_events = [
+        json!({"type": "response.created", "response": {"id": "r", "status": "in_progress"}}),
+        json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "reasoning", "id": "rs", "summary": []}}),
+        json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "item_id": "rs", "summary_index": 0, "delta": "a"}),
+        json!({"type": "response.reasoning_summary_text.done", "output_index": 0, "item_id": "rs", "summary_index": 0, "text": "a"}),
+        json!({"type": "response.reasoning_summary_text.delta", "output_index": 0, "item_id": "rs", "summary_index": 1, "delta": "b"}),
+    ];
+    assert_eq!(
+        collect(
+            Protocol::OpenAiResponses,
+            &wire(&limit_events),
+            usize::MAX,
+            StreamLimits {
+                max_items: 1,
+                ..StreamLimits::default()
+            }
+        )
+        .unwrap_err()
+        .kind,
+        ModelInvokeErrorKind::Undecodable
+    );
+}
