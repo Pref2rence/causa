@@ -3,6 +3,34 @@ title: Versioning and stability
 description: What Causa promises about API and stored-context stability, and how to upgrade.
 ---
 
+## 0.4
+
+**0.4.0** is a minor release with one break: `ModelStopReason` gains
+`PauseTurn` for Anthropic server-side tool continuation. The promise of 0.1
+carries over: a break of the public Rust API or of the stable serialized set
+comes only in a minor release, now `0.4` to `0.5`, and patch releases fix or
+add without breaking, so `causa = "0.4"` picks them up. Cargo does not move
+a `"0.3"` requirement to `0.4` on its own.
+
+`ModelStopReason` is intentionally exhaustive, so every `match` handles
+`ModelStopReason::PauseTurn`. Anthropic `"pause_turn"` now maps to `PauseTurn`
+rather than `Unrecognized`, and `TurnRunner` commits that round's text and
+sealed blocks and continues within `TurnLimits::max_model_rounds` when no
+client tool call is pending.
+
+Also in 0.4.0: `GenerationOptions::extra_tools` and `with_extra_tools` pass
+provider-defined server-side tool declarations verbatim alongside client tools;
+`StreamDelta::ServerToolDelta` (`ServerToolStatus`) reports read-only
+server-side tool lifecycle phases; `ModelOutput::citations` (`Citation`)
+exposes read-only annotations/citations without altering response text or wire
+replay; Chat streaming emits real-time `StreamDelta::ReasoningDelta` on
+non-empty `reasoning_content` chunks and carries unknown message-level delta
+fields into sealed residue; Responses streaming implicitly opens sequential
+`reasoning` summaries when `response.reasoning_summary_part.added` is omitted;
+and `Cargo.lock` updates `serde`, `serde_derive`, and `serde_json` to clear
+advisories (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`). The
+serialized form of `Context` is unchanged.
+
 ## 0.3
 
 **0.3.0** is a minor release with one break: `ToolHints` is removed from
@@ -131,6 +159,20 @@ CI checks dependency directions with all features enabled, rejects `mod.rs`
 in library sources, checks public API documentation, and builds the public
 facade consumers under `tests/consumers` on their own; `AGENTS.md` lists
 every command.
+
+## Upgrading from 0.3
+
+Change the dependency to `causa = "0.4"`. Stored contexts load unchanged. Add
+a `ModelStopReason::PauseTurn` arm wherever `ModelStopReason` is matched:
+
+| 0.3 usage | 0.4.0 replacement |
+| --- | --- |
+| Exhaustive `match` over `ModelStopReason` without `PauseTurn` | Handle `ModelStopReason::PauseTurn` |
+| Treating Anthropic `pause_turn` as `ModelStopReason::Unrecognized` | Let `TurnRunner` commit and continue, or stop when matching `PauseTurn` directly |
+
+Note: `GenerationOptions`, `ModelOutput`, and `StreamDelta` carry
+`#[non_exhaustive]`; code using constructors/`with_*` setters and wildcard
+arms compiles unchanged.
 
 ## Upgrading from 0.2
 

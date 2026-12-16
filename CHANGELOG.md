@@ -12,6 +12,8 @@ format without a compatibility adapter or data converter. In the earlier
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Breaking
 
 - `ModelStopReason` gains `PauseTurn`; it is an exhaustive enum, so every match

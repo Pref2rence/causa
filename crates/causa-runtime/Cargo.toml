@@ -12,7 +12,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-causa-kernel = { path = "../causa-kernel", version = "0.3.0" }
+causa-kernel = { path = "../causa-kernel", version = "0.4.0" }
 async-trait = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
