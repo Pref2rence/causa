@@ -14,7 +14,8 @@
 //! | Anthropic `max_tokens` | [`ModelStopReason::MaxTokens`] |
 //! | Anthropic `refusal` | [`ModelStopReason::Refusal`] |
 //! | Anthropic `model_context_window_exceeded` | [`ModelStopReason::ContextWindowExceeded`] |
-//! | Anthropic `pause_turn`, any other string | [`ModelStopReason::Unrecognized`] |
+//! | Anthropic `pause_turn` | [`ModelStopReason::PauseTurn`] |
+//! | Anthropic any other string | [`ModelStopReason::Unrecognized`] |
 //! | Chat `stop`, `end` | [`ModelStopReason::EndTurn`] |
 //! | Chat `tool_calls`, `function_call` | [`ModelStopReason::ToolUse`] |
 //! | Chat `length` | [`ModelStopReason::MaxTokens`] |
@@ -49,8 +50,7 @@ pub(crate) fn anthropic(value: &str) -> ModelStopReason {
         "max_tokens" => ModelStopReason::MaxTokens,
         "refusal" => ModelStopReason::Refusal,
         "model_context_window_exceeded" => ModelStopReason::ContextWindowExceeded,
-        // `pause_turn` and every unknown value: the output is handed over
-        // whole and the runner does not continue.
+        "pause_turn" => ModelStopReason::PauseTurn,
         _ => ModelStopReason::Unrecognized,
     }
 }
@@ -136,7 +136,7 @@ mod tests {
             anthropic("model_context_window_exceeded"),
             ModelStopReason::ContextWindowExceeded
         );
-        assert_eq!(anthropic("pause_turn"), ModelStopReason::Unrecognized);
+        assert_eq!(anthropic("pause_turn"), ModelStopReason::PauseTurn);
         assert_eq!(anthropic("something_new"), ModelStopReason::Unrecognized);
     }
 
@@ -215,6 +215,7 @@ mod tests {
             (Protocol::AnthropicMessages, "max_tokens"),
             (Protocol::AnthropicMessages, "refusal"),
             (Protocol::AnthropicMessages, "model_context_window_exceeded"),
+            (Protocol::AnthropicMessages, "pause_turn"),
             (Protocol::OpenAiChatCompletions, "stop"),
             (Protocol::OpenAiChatCompletions, "end"),
             (Protocol::OpenAiChatCompletions, "tool_calls"),

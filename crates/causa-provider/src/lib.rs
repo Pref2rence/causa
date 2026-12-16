@@ -24,10 +24,13 @@
 //! # Generation options
 //!
 //! [`causa_kernel::GenerationOptions`] carries explicit sampling, output-token
-//! limits, an optional reasoning effort and extra request fields. Both call
-//! entrances render the same options. The adapter's own options are never
-//! dropped; an `extra_body` value under a key the adapter wrote is dropped
-//! without an error.
+//! limits, an optional reasoning effort, extra request fields and provider
+//! server-side tool declarations. Both call entrances render the same
+//! options. The adapter's own options are never dropped; an `extra_body` value
+//! under a key the adapter wrote is dropped without an error. `extra_tools`
+//! declarations are appended to the client tools in `tools`; non-object or
+//! empty-object entries are rejected as `InvalidRequest` before HTTP, and
+//! server-side calls never enter the client tool batch.
 //!
 //! The reasoning effort is a string sent as given: Chat `reasoning_effort`,
 //! Responses `reasoning.effort`, Anthropic `output_config.effort`.
@@ -70,7 +73,10 @@
 //! All built-in gateways implement real SSE through
 //! [`causa_kernel::ModelGateway::stream`]. Observations are provisional; only
 //! [`causa_kernel::StreamDelta::Done`] carries the authoritative complete
-//! output. Invalid/truncated streams fail without producing partial material.
+//! output, including read-only citations in `ModelOutput::citations`.
+//! `StreamDelta::ServerToolDelta` reports server-side tool progress for
+//! display without entering the client tool batch. Invalid/truncated streams
+//! fail without producing partial material.
 //! [`StreamLimits`] bounds wire, event and retained-output budgets; configure
 //! it with [`KernelHttpGateway::with_stream_limits`].
 //!

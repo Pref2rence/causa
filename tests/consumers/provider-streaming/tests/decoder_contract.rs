@@ -2,7 +2,10 @@
 #[path = "../../../../crates/causa-provider/tests/runtime_streaming_support/mod.rs"]
 mod support;
 
-use causa::kernel::{ModelInvokeError, ModelInvokeErrorKind, StreamDelta};
+use causa::kernel::{
+    ContentPart, ModelInvokeError, ModelInvokeErrorKind, ModelItemContent, ModelStopReason,
+    ServerToolStatus, StreamDelta,
+};
 use causa::protocol::{Protocol, translation::streaming::StreamDecoder};
 use causa::providers::StreamLimits;
 use serde_json::{Value, json};
@@ -174,4 +177,89 @@ fn cumulative_usage_snapshots_and_unknown_wire_bytes_are_not_double_counted_or_u
             .kind,
         ModelInvokeErrorKind::Undecodable
     );
+}
+
+#[test]
+fn server_tool_observations_citations_and_pause_turn_cross_the_facade() {
+    let wire = named_event(
+        "message_start",
+        json!({"type":"message_start","message":{"content":[]}}),
+    ) + &named_event(
+        "content_block_start",
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}}),
+    ) + &named_event(
+        "content_block_delta",
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"causa\"}"}}),
+    ) + &named_event(
+        "content_block_stop",
+        json!({"type":"content_block_stop","index":0}),
+    ) + &named_event(
+        "content_block_start",
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.test","title":"Example","encrypted_content":"enc"}]}}),
+    ) + &named_event(
+        "content_block_stop",
+        json!({"type":"content_block_stop","index":1}),
+    ) + &named_event(
+        "content_block_start",
+        json!({"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}),
+    ) + &named_event(
+        "content_block_delta",
+        json!({"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Answer"}}),
+    ) + &named_event(
+        "content_block_delta",
+        json!({"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://example.test","title":"Example","cited_text":"Answer","encrypted_index":"idx"}}}),
+    ) + &named_event(
+        "content_block_stop",
+        json!({"type":"content_block_stop","index":2}),
+    ) + &named_event(
+        "message_delta",
+        json!({"type":"message_delta","delta":{"stop_reason":"pause_turn"}}),
+    ) + &named_event("message_stop", json!({"type":"message_stop"}));
+    let deltas = decode(Protocol::AnthropicMessages, &wire, StreamLimits::default()).unwrap();
+    let statuses: Vec<_> = deltas
+        .iter()
+        .filter_map(|delta| match delta {
+            StreamDelta::ServerToolDelta {
+                status, tool_name, ..
+            } => Some((*status, tool_name.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            (ServerToolStatus::Started, "web_search".to_string()),
+            (ServerToolStatus::InProgress, "web_search".to_string()),
+            (ServerToolStatus::Completed, "web_search".to_string()),
+        ]
+    );
+    let output = deltas
+        .iter()
+        .find_map(|delta| match delta {
+            StreamDelta::Done { final_output, .. } => Some(final_output),
+            _ => None,
+        })
+        .expect("terminal output");
+    assert_eq!(output.stop_reason, ModelStopReason::PauseTurn);
+    assert_eq!(output.raw_stop_reason.as_deref(), Some("pause_turn"));
+    assert_eq!(output.response.text(), "Answer");
+    assert_eq!(output.citations.len(), 1);
+    assert_eq!(
+        output.citations[0].url.as_deref(),
+        Some("https://example.test")
+    );
+    let sealed: Vec<_> = output
+        .response
+        .items
+        .iter()
+        .flat_map(|item| match &item.content {
+            ModelItemContent::Parts(parts) => parts
+                .iter()
+                .filter(|part| matches!(part, ContentPart::Sealed(_)))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(sealed.len(), 2);
 }

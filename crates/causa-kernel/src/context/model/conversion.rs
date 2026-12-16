@@ -82,10 +82,11 @@ impl ModelResponse {
             ModelStopReason::ToolUse if tool_count == 0 => {
                 return Err(ModelBlockError::ToolUseWithoutToolCalls);
             }
-            // The runner commits only for EndTurn and ToolUse; the other four
+            // The runner commits for EndTurn, ToolUse and PauseTurn; the other
             // reasons are interruptions, so conversion applies no policy.
             ModelStopReason::EndTurn
             | ModelStopReason::ToolUse
+            | ModelStopReason::PauseTurn
             | ModelStopReason::MaxTokens
             | ModelStopReason::Refusal
             | ModelStopReason::ContextWindowExceeded

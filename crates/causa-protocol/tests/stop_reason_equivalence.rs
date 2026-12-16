@@ -190,7 +190,10 @@ fn unknown_values_never_commit_and_keep_their_wire_value() {
     for (protocol, output) in [
         (
             Protocol::AnthropicMessages,
-            decode(Protocol::AnthropicMessages, &anthropic_events("pause_turn")),
+            decode(
+                Protocol::AnthropicMessages,
+                &anthropic_events("brand_new_reason"),
+            ),
         ),
         (
             Protocol::OpenAiChatCompletions,

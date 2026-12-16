@@ -23,6 +23,11 @@ bytes into the same `StreamDelta` values a gateway yields.
 
 An error stops the decoder for good: every later call returns an error too.
 
+Across the three protocols the decoder yields text, reasoning and function-call
+deltas, read-only `ServerToolDelta` observations for provider server tools,
+usage snapshots, and a terminal `Done` whose `ModelOutput` carries read-only
+citations and the sealed material replayed on later turns.
+
 For only the SSE framing, the events with their names and data and no
 provider-specific assembly, use `SseParser` from
 `causa::protocol::translation::sse_parser` in the same way.

@@ -45,9 +45,11 @@ runner:
    appended to the context.
 5. **Decides what comes next.** If the model ended its turn, the run is
    `Completed`. If it asked for tools, the runner runs them as one batch,
-   commits the results and starts the next round. Any other reason to stop,
-   such as the output limit, a refusal or a full context window, interrupts
-   the run with that output left uncommitted.
+   commits the results and starts the next round. A paused server-side tool
+   round (`PauseTurn`) has no client call to run: its output is committed and
+   the runner continues within the round limit. Any other reason to stop, such
+   as the output limit, a refusal or a full context window, interrupts the run
+   with that output left uncommitted.
 
 Two limits in `TurnLimits` bound a run: 10 model rounds and 64 tool calls
 across all rounds, by default. Reaching one interrupts the run with
@@ -55,7 +57,9 @@ across all rounds, by default. Reaching one interrupts the run with
 
 The runner only runs tool calls the model made in this run. Tool calls
 already in the context, for example in a conversation loaded from a file,
-are never run again.
+are never run again. Provider-hosted server tools never become client calls:
+the host declares them in `GenerationOptions::extra_tools`, and their calls
+and results stay sealed in the context for replay.
 
 ## Tool batches
 

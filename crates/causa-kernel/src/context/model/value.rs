@@ -44,7 +44,8 @@ impl ToolCallDraft {
 
 /// Why the model stopped producing output for this round, as reported by
 /// the gateway. The kernel validates only the EndTurn/ToolUse structural
-/// pairing; interpreting terminal reasons is driver policy.
+/// pairing; interpreting terminal reasons is driver policy, including
+/// `PauseTurn` (commit the round and continue).
 ///
 /// Exhaustive on purpose: the runtime decides what a turn does next from this value, so a new one is a breaking change.
 ///
@@ -65,6 +66,10 @@ pub enum ModelStopReason {
     /// The provider stopped because the context window was exhausted. The
     /// output was not committed; the runner reports it as an interruption.
     ContextWindowExceeded,
+    /// The provider paused a multi-step server-side tool loop and expects the
+    /// caller to submit this round's output and continue. The runtime commits
+    /// the output and continues within its model-round limit.
+    PauseTurn,
     /// The provider reported a stop value this kernel has no meaning for. The
     /// output was not committed and the wire value is preserved on
     /// `ModelOutput::raw_stop_reason`.

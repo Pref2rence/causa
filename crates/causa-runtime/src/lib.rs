@@ -20,7 +20,7 @@
 //!
 //! | Choice | Default and owner |
 //! |---|---|
-//! | Model rounds / tool declarations | [`TurnLimits`]: 10 / 64 |
+//! | Model rounds / tool declarations | [`TurnLimits`]: 10 / 64; a paused server-side tool round without a client call continues within the same limit |
 //! | Model retries | None; optional [`RetryingGateway`] around the chosen gateway |
 //! | Material preparation | None; use the current context frame |
 //! | Tool changes | Appended to the context after each bind that changes the bound tools; a prepared frame that drops them fails the round |
@@ -77,8 +77,9 @@
 //!           parse | StreamDecoder (causa-protocol)   wire -> ModelOutput, one stop
 //!                                         mapping per protocol for both entry points
 //!     <- ModelOutput { response, usage, stop_reason, raw_stop_reason, reasoning }
-//!     stop policy: continue on EndTurn / ToolUse; any other reason returns an
-//!                  interruption that carries the uncommitted output
+//!     stop policy: continue on EndTurn / ToolUse and on PauseTurn without a
+//!                  client tool call; any other reason returns an interruption
+//!                  that carries the uncommitted output
 //!     commit: ModelResponse::to_blocks -> Context
 //! ```
 //!

@@ -12,6 +12,42 @@ format without a compatibility adapter or data converter. In the earlier
 
 ## [Unreleased]
 
+### Breaking
+
+- `ModelStopReason` gains `PauseTurn`; it is an exhaustive enum, so every match
+  must handle the new variant. Anthropic `pause_turn` now maps to
+  `ModelStopReason::PauseTurn` instead of `Unrecognized`. `TurnRunner` commits
+  that round's text and sealed blocks and continues within
+  `TurnLimits::max_model_rounds` when no client tool call is pending.
+
+  Migration: add a `ModelStopReason::PauseTurn` arm wherever the stop reason is
+  matched. Code that previously handled it as an interruption can let
+  `TurnRunner` continue, or treat the committed round output as the end of the
+  turn.
+
+### Added
+
+- `GenerationOptions::extra_tools` and `GenerationOptions::with_extra_tools`
+  pass host-chosen provider server-side tool declarations verbatim. All three
+  renderers append them after any client tools in `tools`; non-object or empty
+  object entries fail with `ModelInvokeErrorKind::InvalidRequest` before HTTP.
+  Anthropic `StablePrefix` keeps its cache breakpoint on the last merged tool,
+  and `extra_body` still never replaces a rendered `tools` array.
+- `StreamDelta::ServerToolDelta` with `ServerToolStatus` (`Started`,
+  `InProgress`, `Searching`, `Completed`) reports read-only server-side tool
+  progress: Responses `web_search_call.*` and other provider server items, and
+  Anthropic `server_tool_use` / `*_tool_result` blocks. The sealed material in
+  `Done` stays authoritative for replay.
+- `ModelOutput::citations` and `Citation` expose read-only citation fields
+  extracted from Responses `output_text.annotations` and Anthropic
+  `text.citations` (including streamed `citations_delta`). Response text and
+  replayed wire material are unchanged.
+- OpenAI Chat stream assembly carries unknown message-level delta fields (for
+  example compatible server search results) into the sealed message item so
+  streamed and batch outputs carry the same residue. Anthropic streamed
+  `citations_delta` deltas are applied to the open text block, and server tool
+  result blocks are preserved as sealed material.
+
 ## [0.3.0] - 2026-11-23
 
 ### Breaking

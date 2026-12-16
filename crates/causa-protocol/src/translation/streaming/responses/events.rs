@@ -1,10 +1,10 @@
-use super::state::{Item, Responses};
+use super::state::{Item, Responses, ServerToolState};
 use crate::translation::streaming::common::{done, index, provider_error, string, undecodable};
 use crate::translation::{
     openai_responses::parse_openai_responses_output, sse_parser::SseEvent, stop_reason,
     usage::model_usage_from_openai_responses,
 };
-use causa_kernel::{ModelInvokeError, ModelStopReason, StreamDelta};
+use causa_kernel::{ModelInvokeError, ModelStopReason, ServerToolStatus, StreamDelta};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,6 +20,35 @@ impl Responses {
             return Err(undecodable("Responses SSE event/type mismatch"));
         }
         let mut deltas = Vec::new();
+        if let Some((expected_kind, status)) = server_tool_progress(kind) {
+            let item = Self::item(&mut self.items, &value)?;
+            if item.kind != expected_kind {
+                return Err(undecodable(
+                    "Responses server tool progress event for another item kind",
+                ));
+            }
+            let Some(server) = item.server_tool.as_mut() else {
+                return Err(undecodable(
+                    "Responses server tool progress event for a non-tool item",
+                ));
+            };
+            if server.status == ServerToolStatus::Completed {
+                return Err(undecodable(
+                    "Responses server tool progress event after completion",
+                ));
+            }
+            server.status = status;
+            let delta = StreamDelta::ServerToolDelta {
+                call_index: server.index,
+                provider_call_id: Some(item.id.clone()),
+                tool_name: item.kind.clone(),
+                status,
+                detail: None,
+            };
+            self.budget.add(expected_kind.len())?;
+            deltas.push(delta);
+            return Ok(deltas);
+        }
         match kind {
             "error" => {
                 // The documented event is flat: `code` and `message` sit beside
@@ -82,7 +111,9 @@ impl Responses {
                     summaries: BTreeSet::new(),
                     closed_summaries: BTreeSet::new(),
                     completed_summaries: BTreeSet::new(),
+                    server_tool: None,
                 };
+                let mut server_tool_started = None;
                 if item_type == "function_call" {
                     let call_id = string(wire, "call_id")?;
                     let name = string(wire, "name")?;
@@ -119,8 +150,25 @@ impl Responses {
                             Some(arguments.into())
                         },
                     });
+                } else if !matches!(item_type, "message" | "reasoning" | "refusal") {
+                    let index = self.server_tools;
+                    self.server_tools += 1;
+                    item.server_tool = Some(ServerToolState {
+                        index,
+                        status: ServerToolStatus::Started,
+                    });
+                    server_tool_started = Some(StreamDelta::ServerToolDelta {
+                        call_index: index,
+                        provider_call_id: Some(id.to_string()),
+                        tool_name: item_type.to_string(),
+                        status: ServerToolStatus::Started,
+                        detail: None,
+                    });
                 }
                 self.items.insert(i, item);
+                if let Some(delta) = server_tool_started {
+                    deltas.push(delta);
+                }
             }
             "response.content_part.added"
             | "response.reasoning_summary_part.added"
@@ -151,15 +199,30 @@ impl Responses {
                     .get("item")
                     .ok_or_else(|| undecodable("Responses missing completed item"))?;
                 Self::identity(item, wire)?;
+                let mut server_tool_done = None;
                 if item.kind == "function_call" {
                     // Whether the arguments are complete is decided at the
                     // terminal, which knows why the response stopped.
                     string(wire, "arguments")?;
                     item.arguments.clear();
                     item.arguments_done = true;
+                } else if let Some(server) = item.server_tool.as_mut()
+                    && server.status != ServerToolStatus::Completed
+                {
+                    server.status = ServerToolStatus::Completed;
+                    server_tool_done = Some(StreamDelta::ServerToolDelta {
+                        call_index: server.index,
+                        provider_call_id: Some(item.id.clone()),
+                        tool_name: item.kind.clone(),
+                        status: ServerToolStatus::Completed,
+                        detail: None,
+                    });
                 }
                 self.budget.snapshot(wire)?;
                 item.closed = true;
+                if let Some(delta) = server_tool_done {
+                    deltas.push(delta);
+                }
             }
             "response.completed" | "response.incomplete" | "response.failed" => {
                 let response = value
@@ -231,4 +294,21 @@ impl Responses {
         }
         Ok(deltas)
     }
+}
+
+/// Recognizes a provider-defined server-tool progress event
+/// `response.<tool_call_kind>.<status>` and maps its status.
+fn server_tool_progress(kind: &str) -> Option<(&str, ServerToolStatus)> {
+    let rest = kind.strip_prefix("response.")?;
+    let (name, status) = rest.rsplit_once('.')?;
+    if !name.ends_with("_call") {
+        return None;
+    }
+    let status = match status {
+        "in_progress" => ServerToolStatus::InProgress,
+        "searching" => ServerToolStatus::Searching,
+        "completed" => ServerToolStatus::Completed,
+        _ => return None,
+    };
+    Some((name, status))
 }

@@ -20,9 +20,9 @@ import Snippet from '../../../components/Snippet.astro';
 ## What it does
 
 All three gateways stream. A stream yields deltas, pieces of text,
-reasoning, tool calls and usage, and ends with `Done`, which carries the
-complete output. Deltas are for display; the complete output is what the
-context records.
+reasoning, tool calls, server-side tool progress, usage and citation
+observations, and ends with `Done`, which carries the complete output.
+Deltas are for display; the complete output is what the context records.
 
 There are two ways to read a stream. `TurnRunner::run_streaming` runs the
 turn as `run` does, tools included, and passes each delta to your observer.
@@ -49,6 +49,7 @@ cargo add futures-util@0.3
 | Runner or direct | `run_streaming` with an observer when Causa runs the tools; `gateway.stream()` when your code runs the loop | — |
 | What to display at the end | Replace the streamed text with the final output | The display can differ from the stored answer: a provider's final snapshot can differ from its deltas |
 | Which tool calls to act on | The ones in `Done`, or committed by the runner | Arguments in a `ToolCallDelta` can be incomplete JSON, and a call cut off by the token limit is in the deltas but not in `Done` |
+| Provider server-side tool progress | Read `ServerToolDelta` for display and keep the final output | Progress is advisory; the server tool calls and results that replay are the sealed blocks in `Done` |
 | Usage | Keep the last `Usage` delta | Usage deltas are snapshots: summing them counts tokens twice |
 | A slow display | Send the deltas to a channel from the observer | The observer is synchronous: the stream waits for it |
 | Retries | Wrap the gateway in `RetryingGateway` | A failed stream ends the run. Even with retries, a stream is never retried once a delta has arrived |
@@ -59,9 +60,9 @@ What each protocol streams, and when its stream is complete:
 
 | Protocol | Deltas | Complete when |
 |---|---|---|
-| OpenAI Chat Completions | Text and function-call pieces of one choice; usage at the end | A valid finish reason, then `[DONE]` |
-| OpenAI Responses | Text, reasoning summary and function arguments | A complete terminal response; incomplete and failed responses are reported as such |
-| Anthropic Messages | Text, thinking and its signature, function input, cumulative usage | Every content block closed, then a valid `message_stop` |
+| OpenAI Chat Completions | Text and function-call pieces of one choice; unknown message-level fields kept for sealed replay; usage at the end | A valid finish reason, then `[DONE]` |
+| OpenAI Responses | Text, reasoning summary, function arguments and provider server-tool progress (`ServerToolDelta`) | A complete terminal response; incomplete and failed responses are reported as such |
+| Anthropic Messages | Text, thinking and its signature, function input, server-tool progress, citations and cumulative usage | Every content block closed, then a valid `message_stop` |
 
 ## Code
 
@@ -124,8 +125,23 @@ stopped generating.
 delta, with no background task and no unbounded buffer. After `Done` it
 stops reading.
 
-**What is not supported?** Audio and image output streams, tools hosted by
-the provider, and more than one choice in Chat Completions.
+**Are server-side tools streamed?** Provider-hosted tools are declared by the
+host in `GenerationOptions::extra_tools`. Progress arrives as read-only
+`ServerToolDelta` observations; the authoritative calls and results stay
+sealed in `Done` and replay verbatim. If the provider pauses a server-side
+tool loop, Anthropic `pause_turn` maps to `ModelStopReason::PauseTurn` and the
+runner continues within `max_model_rounds`.
+
+**Where are citations?** `Done.final_output.citations` carries read-only
+fields extracted from Responses `output_text.annotations` and Anthropic
+`text.citations`. The response text and replayed wire material stay
+unchanged.
+
+**What is not supported?** Audio and image output streams, and more than one
+choice in Chat Completions. Provider-hosted tools can be declared with
+`GenerationOptions::extra_tools`; Causa renders them, observes their progress
+and keeps their blocks sealed, while the host decides which tools a server
+accepts.
 
 ## It's working if
 

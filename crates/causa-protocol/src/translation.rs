@@ -74,6 +74,7 @@
 pub(crate) const OUTPUT_SCHEMA_NAME: &str = "response";
 
 pub mod anthropic;
+mod citations;
 pub(crate) mod context_frame;
 pub mod error_envelope;
 mod generation;

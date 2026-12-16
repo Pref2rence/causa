@@ -2,9 +2,15 @@ use crate::translation::streaming::{
     StreamLimits,
     common::{Budget, index, string, undecodable},
 };
-use causa_kernel::ModelInvokeError;
+use causa_kernel::{ModelInvokeError, ServerToolStatus};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) struct ServerToolState {
+    pub(super) index: usize,
+    pub(super) status: ServerToolStatus,
+}
+
 pub(super) struct Item {
     pub(super) id: String,
     pub(super) kind: String,
@@ -20,6 +26,7 @@ pub(super) struct Item {
     pub(super) summaries: BTreeSet<usize>,
     pub(super) closed_summaries: BTreeSet<usize>,
     pub(super) completed_summaries: BTreeSet<usize>,
+    pub(super) server_tool: Option<ServerToolState>,
 }
 
 pub(in crate::translation::streaming) struct Responses {
@@ -28,6 +35,7 @@ pub(in crate::translation::streaming) struct Responses {
     pub(super) items: BTreeMap<usize, Item>,
     pub(super) tools: usize,
     pub(super) parts: usize,
+    pub(super) server_tools: usize,
 }
 
 impl Responses {
@@ -38,6 +46,7 @@ impl Responses {
             items: BTreeMap::new(),
             tools: 0,
             parts: 0,
+            server_tools: 0,
         }
     }
     pub(super) fn response_id(&mut self, response: &Value) -> Result<(), ModelInvokeError> {

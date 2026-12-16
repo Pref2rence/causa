@@ -62,6 +62,7 @@ cargo add serde --features derive
 | The output limit | Set `GenerationOptions::max_tokens` | Anthropic: the gateway refuses with `InvalidRequest` and sends nothing. Chat and Responses: the provider's default applies |
 | A Chat server that reads only `max_tokens` | Set `ChatRenderOptions::max_tokens_field` to `max_tokens` | The server ignores the limit and reports no error |
 | A setting only one server knows, such as Anthropic's `thinking` object | Put it in `GenerationOptions::extra_body` | — |
+| A provider-hosted server tool, such as web search | Put its declaration in `GenerationOptions::extra_tools` | The server never sees it; only client tools are rendered |
 | Retries | Wrap the gateway in `RetryingGateway` | A failed call ends the run; no gateway retries on its own |
 | Your own HTTP client (a proxy, other timeouts) | `with_http_client` | The default client: 10-second connect timeout, 300-second idle read timeout, no total timeout, no retries, no redirects |
 
@@ -109,7 +110,8 @@ the others.
 
 **Which model IDs can I use?** Any the server accepts. Causa sends the ID as
 given and has no table of models: which options, efforts and tools a model
-supports is for your configuration to know.
+supports is for your configuration to know. Provider-hosted tools are sent
+verbatim through `GenerationOptions::extra_tools`.
 
 **How do I tell a rejected key from an unknown model?** A refused request
 comes back as `ModelInvokeError` with the provider's HTTP status in `status`

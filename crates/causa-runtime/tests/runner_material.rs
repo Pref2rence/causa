@@ -631,6 +631,9 @@ async fn terminal_results_survive_observer_cancellation_and_unknown_is_not_retur
                 ));
                 assert_eq!(out.context.blocks().len(), 3);
             }
+            ModelStopReason::PauseTurn => {
+                panic!("pause_turn is covered by its own continuation tests")
+            }
         }
         assert!(out.uncommitted_tool_batch.is_none());
     }

@@ -62,18 +62,21 @@ fn six_most_built_types_construct_through_facade_with_setters() {
     let mut extra = serde_json::Map::new();
     extra.insert("custom_key".to_string(), serde_json::json!("custom_val"));
     let schema = serde_json::json!({"type": "object"});
+    let tools = vec![serde_json::json!({"type": "web_search"})];
     let gen_opts = GenerationOptions::default()
         .with_temperature(0.7)
         .with_max_tokens(4096)
         .with_reasoning_effort("high")
         .with_extra_body(extra.clone())
-        .with_output_schema(schema.clone());
+        .with_output_schema(schema.clone())
+        .with_extra_tools(tools.clone());
 
     assert_eq!(gen_opts.temperature, Some(0.7));
     assert_eq!(gen_opts.max_tokens, Some(4096));
     assert_eq!(gen_opts.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(gen_opts.extra_body, extra);
     assert_eq!(gen_opts.output_schema, Some(schema));
+    assert_eq!(gen_opts.extra_tools, tools);
 
     // 2. BlockMeta
     let wire = WireMeta::new("format", serde_json::json!({"residue": 1}));

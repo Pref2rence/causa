@@ -25,6 +25,7 @@ pub(super) struct Chat {
     text: String,
     reasoning: String,
     tools: BTreeMap<usize, Tool>,
+    residue: serde_json::Map<String, Value>,
     finish: Option<String>,
     usage: Value,
     has_usage: bool,
@@ -38,6 +39,7 @@ impl Chat {
             text: String::new(),
             reasoning: String::new(),
             tools: BTreeMap::new(),
+            residue: serde_json::Map::new(),
             finish: None,
             usage: json!({}),
             has_usage: false,
@@ -81,6 +83,12 @@ impl Chat {
             }
             if !self.reasoning.is_empty() {
                 message["reasoning_content"] = json!(self.reasoning);
+            }
+            for (key, value) in std::mem::take(&mut self.residue) {
+                message
+                    .as_object_mut()
+                    .expect("assembled message is an object")
+                    .insert(key, value);
             }
             let mut wire = json!({"choices":[{"message":message,"finish_reason":finish}]});
             if self.has_usage {
@@ -229,6 +237,19 @@ impl Chat {
                     }
                 }
             }
+            for (key, value) in delta {
+                if matches!(
+                    key.as_str(),
+                    "role" | "content" | "reasoning_content" | "tool_calls" | "function_call"
+                ) {
+                    continue;
+                }
+                let bytes = serde_json::to_vec(value)
+                    .map_err(|_| undecodable("Chat invalid delta extension"))?
+                    .len();
+                self.budget.add(key.len() + bytes)?;
+                merge_extension(&mut self.residue, key, value);
+            }
             if let Some(reason) = choice.get("finish_reason").filter(|v| !v.is_null()) {
                 let reason = reason
                     .as_str()
@@ -246,5 +267,28 @@ impl Chat {
             )));
         }
         Ok(deltas)
+    }
+}
+
+/// Merges a message-level extension delta into the streamed residue so the
+/// final assembled message matches the batch parser's message residue.
+fn merge_extension(target: &mut serde_json::Map<String, Value>, key: &str, value: &Value) {
+    let Some(existing) = target.get_mut(key) else {
+        target.insert(key.to_string(), value.clone());
+        return;
+    };
+    match existing {
+        Value::Array(left) if value.is_array() => {
+            left.extend(value.as_array().expect("checked array").iter().cloned());
+        }
+        Value::String(left) if value.is_string() => {
+            left.push_str(value.as_str().expect("checked string"));
+        }
+        Value::Object(left) if value.is_object() => {
+            for (key, value) in value.as_object().expect("checked object") {
+                left.insert(key.clone(), value.clone());
+            }
+        }
+        other => *other = value.clone(),
     }
 }

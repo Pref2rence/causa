@@ -306,11 +306,13 @@ pub fn render_openai_chat_messages(
             },
         });
     }
-    if !tool_plan.tools.is_empty() {
-        body["tools"] = json!(context_frame::tool_definitions(
-            &tool_plan.tools,
-            context_frame::ToolShape::OpenAiChat
-        ));
+    let tools = context_frame::tool_list(
+        &tool_plan.tools,
+        context_frame::ToolShape::OpenAiChat,
+        &generation.extra_tools,
+    );
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
     }
     super::generation::merge_extra_body(&mut body, generation);
     // The schema is the host's own value, not an object the adapter wrote:

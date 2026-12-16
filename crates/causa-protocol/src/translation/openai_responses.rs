@@ -312,11 +312,13 @@ pub fn render_openai_responses_input(
             },
         });
     }
-    if !tool_plan.tools.is_empty() {
-        body["tools"] = json!(context_frame::tool_definitions(
-            &tool_plan.tools,
-            context_frame::ToolShape::OpenAiResponses
-        ));
+    let tools = context_frame::tool_list(
+        &tool_plan.tools,
+        context_frame::ToolShape::OpenAiResponses,
+        &generation.extra_tools,
+    );
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
     }
     super::generation::merge_extra_body(&mut body, generation);
     // The schema is the host's own value, not an object the adapter wrote:
@@ -431,6 +433,7 @@ pub fn parse_openai_responses_output(value: &Value) -> Result<ModelOutput, Model
 
     let mut items: Vec<ModelItem> = Vec::new();
     let mut reasoning_parts: Vec<String> = Vec::new();
+    let mut citations = Vec::new();
     let mut refusal = false;
     let mapped = crate::translation::stop_reason::responses(status, incomplete_reason);
     for (position, item) in output.iter().enumerate() {
@@ -451,6 +454,10 @@ pub fn parse_openai_responses_output(value: &Value) -> Result<ModelOutput, Model
                                 .get("text")
                                 .and_then(Value::as_str)
                                 .ok_or_else(|| undecodable("output_text: missing `text` string"))?;
+                            crate::translation::citations::push_responses_annotations(
+                                part,
+                                &mut citations,
+                            );
                             parts.push(ContentPart::Text(TextPayload::new(text)));
                         }
                         // Refusal content inside a message marks the stop.
@@ -583,6 +590,7 @@ pub fn parse_openai_responses_output(value: &Value) -> Result<ModelOutput, Model
         } else {
             Some(ReasoningPayload::new(reasoning_parts.join("\n")))
         };
+        output.citations = citations;
         output
     })
 }

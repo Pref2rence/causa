@@ -340,9 +340,12 @@ pub fn render_anthropic_messages(
         // join, so the value does not change shape with the cache directive.
         body["system"] = json!(system_blocks);
     }
-    if !tool_plan.tools.is_empty() {
-        let mut tools =
-            context_frame::tool_definitions(&tool_plan.tools, context_frame::ToolShape::Anthropic);
+    let mut tools = context_frame::tool_list(
+        &tool_plan.tools,
+        context_frame::ToolShape::Anthropic,
+        &generation.extra_tools,
+    );
+    if !tools.is_empty() {
         match cache {
             CacheDirective::None => {}
             CacheDirective::StablePrefix => {
@@ -532,6 +535,7 @@ pub fn parse_anthropic_response(value: &Value) -> Result<ModelOutput, ModelInvok
 
     let mut items: Vec<ModelItem> = Vec::new();
     let mut thinking_parts: Vec<String> = Vec::new();
+    let mut citations = Vec::new();
     for block in content {
         match block.get("type").and_then(Value::as_str) {
             Some("text") => {
@@ -539,6 +543,7 @@ pub fn parse_anthropic_response(value: &Value) -> Result<ModelOutput, ModelInvok
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| undecodable("text block: missing `text` string"))?;
+                crate::translation::citations::push_anthropic_citations(block, &mut citations);
                 items.push({
                     let mut item = ModelItem::text(text);
                     item.wire = Some(context_frame::wire_meta(
@@ -618,6 +623,7 @@ pub fn parse_anthropic_response(value: &Value) -> Result<ModelOutput, ModelInvok
         } else {
             Some(ReasoningPayload::new(thinking_parts.join("\n")))
         };
+        output.citations = citations;
         output
     })
 }
@@ -1573,7 +1579,7 @@ mod tests {
                 "model_context_window_exceeded",
                 ModelStopReason::ContextWindowExceeded,
             ),
-            ("pause_turn", ModelStopReason::Unrecognized),
+            ("pause_turn", ModelStopReason::PauseTurn),
             // An unknown value is reported as what it is, never guessed.
             ("model_context_overflow", ModelStopReason::Unrecognized),
         ] {

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use causa_kernel::{ModelInvokeError, ModelStopReason, StreamDelta};
+use causa_kernel::{ModelInvokeError, ModelStopReason, ServerToolStatus, StreamDelta};
 use serde_json::{Value, json};
 
 use super::{
@@ -20,6 +20,7 @@ struct Block {
     incomplete: bool,
     closed: bool,
     call_index: Option<usize>,
+    server_tool_index: Option<usize>,
 }
 
 pub(super) struct Anthropic {
@@ -28,6 +29,8 @@ pub(super) struct Anthropic {
     stopped: bool,
     blocks: BTreeMap<usize, Block>,
     tools: usize,
+    server_tools: usize,
+    server_tool_by_id: BTreeMap<String, (usize, String)>,
     stop_reason: Option<String>,
     usage: Value,
     has_usage: bool,
@@ -41,6 +44,8 @@ impl Anthropic {
             stopped: false,
             blocks: BTreeMap::new(),
             tools: 0,
+            server_tools: 0,
+            server_tool_by_id: BTreeMap::new(),
             stop_reason: None,
             usage: json!({}),
             has_usage: false,
@@ -114,6 +119,8 @@ impl Anthropic {
                 let block_type = string(&wire, "type")?.to_owned();
                 self.budget.add(block_type.len())?;
                 let mut call_index = None;
+                let mut server_tool_index = None;
+                let mut server_tool_delta = None;
                 match block_type.as_str() {
                     "text" => {
                         let text = string(&wire, "text")?;
@@ -162,6 +169,65 @@ impl Anthropic {
                             arguments_delta: None,
                         });
                     }
+                    "server_tool_use" => {
+                        let id = string(&wire, "id")?;
+                        let name = string(&wire, "name")?;
+                        if id.is_empty() || name.is_empty() {
+                            return Err(undecodable("Anthropic empty server tool identity"));
+                        }
+                        if self
+                            .blocks
+                            .values()
+                            .any(|b| b.wire.get("id").and_then(Value::as_str) == Some(id))
+                        {
+                            return Err(undecodable("Anthropic duplicate tool id"));
+                        }
+                        if !wire.get("input").is_some_and(Value::is_object) {
+                            return Err(undecodable(
+                                "Anthropic server tool input must be an object",
+                            ));
+                        }
+                        self.budget.add(id.len() + name.len())?;
+                        let index = self.server_tools;
+                        self.server_tools += 1;
+                        self.server_tool_by_id
+                            .insert(id.to_string(), (index, name.to_string()));
+                        server_tool_index = Some(index);
+                        server_tool_delta = Some(StreamDelta::ServerToolDelta {
+                            call_index: index,
+                            provider_call_id: Some(id.into()),
+                            tool_name: name.into(),
+                            status: ServerToolStatus::Started,
+                            detail: None,
+                        });
+                    }
+                    other if other.ends_with("_tool_result") => {
+                        let tool_use_id = wire
+                            .get("tool_use_id")
+                            .map(|value| {
+                                value.as_str().ok_or_else(|| {
+                                    undecodable("Anthropic invalid server tool result id")
+                                })
+                            })
+                            .transpose()?;
+                        if tool_use_id.is_some_and(str::is_empty) {
+                            return Err(undecodable("Anthropic empty server tool result id"));
+                        }
+                        let (index, name) = tool_use_id
+                            .and_then(|id| self.server_tool_by_id.get(id).cloned())
+                            .unwrap_or_else(|| {
+                                let index = self.server_tools;
+                                self.server_tools += 1;
+                                (index, block_type.clone())
+                            });
+                        server_tool_delta = Some(StreamDelta::ServerToolDelta {
+                            call_index: index,
+                            provider_call_id: tool_use_id.map(str::to_string),
+                            tool_name: name,
+                            status: ServerToolStatus::Completed,
+                            detail: None,
+                        });
+                    }
                     _ => {}
                 }
                 // Every block is kept as the complete parser stores it:
@@ -174,7 +240,7 @@ impl Anthropic {
                     .ok_or_else(|| undecodable("Anthropic block must be an object"))?;
                 let known: &[&str] = match block_type.as_str() {
                     "text" => &["type", "text"],
-                    "tool_use" => &["type", "id", "name", "input"],
+                    "tool_use" | "server_tool_use" => &["type", "id", "name", "input"],
                     _ => &[],
                 };
                 for (key, value) in object.iter() {
@@ -187,12 +253,15 @@ impl Anthropic {
                         )?;
                     }
                 }
-                if block_type == "tool_use" {
+                if matches!(block_type.as_str(), "tool_use" | "server_tool_use") {
                     self.budget.add(
                         serde_json::to_vec(&wire["input"])
                             .map_err(|_| undecodable("Anthropic invalid input"))?
                             .len(),
                     )?;
+                }
+                if let Some(delta) = server_tool_delta {
+                    deltas.push(delta);
                 }
                 self.blocks.insert(
                     i,
@@ -203,6 +272,7 @@ impl Anthropic {
                         incomplete: false,
                         closed: false,
                         call_index,
+                        server_tool_index,
                     },
                 );
             }
@@ -276,6 +346,26 @@ impl Anthropic {
                         self.budget.add(text.len())?;
                         block.arguments.push_str(text);
                         block.saw_arguments = true;
+                        if let Some(index) = block.server_tool_index {
+                            let id = block
+                                .wire
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            let name = block
+                                .wire
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            deltas.push(StreamDelta::ServerToolDelta {
+                                call_index: index,
+                                provider_call_id: id,
+                                tool_name: name,
+                                status: ServerToolStatus::InProgress,
+                                detail: Some(text.into()),
+                            });
+                        }
                         return Ok(deltas);
                     }
                     "text_delta" | "thinking_delta" | "signature_delta" | "input_json_delta"

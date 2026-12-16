@@ -592,6 +592,18 @@ pub(crate) fn tool_definitions(definitions: &[ToolDefinition], shape: ToolShape)
         .collect()
 }
 
+/// The request-level `tools` array: client definitions first, then the host's
+/// server-side tool declarations verbatim. Empty when neither contributes.
+pub(crate) fn tool_list(
+    definitions: &[ToolDefinition],
+    shape: ToolShape,
+    extra_tools: &[Value],
+) -> Vec<Value> {
+    let mut tools = tool_definitions(definitions, shape);
+    tools.extend(extra_tools.iter().cloned());
+    tools
+}
+
 /// How a renderer may place a frame's tool changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolPlacement {

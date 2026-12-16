@@ -1,6 +1,6 @@
 //! Every stop reason the kernel names is classified in one place: the runner
-//! commits only EndTurn and ToolUse, and returns the complete uncommitted
-//! output for the other four.
+//! commits EndTurn, ToolUse and PauseTurn, and returns the complete
+//! uncommitted output for the other four.
 mod common;
 use causa_kernel::*;
 use causa_runtime::*;
@@ -12,11 +12,27 @@ fn outcome_of(reason: ModelStopReason) -> &'static str {
     match reason {
         ModelStopReason::EndTurn => "commit",
         ModelStopReason::ToolUse => "tool round",
+        ModelStopReason::PauseTurn => "pause",
         ModelStopReason::MaxTokens => "ModelMaxTokens",
         ModelStopReason::Refusal => "ModelRefusal",
         ModelStopReason::ContextWindowExceeded => "ModelContextWindowExceeded",
         ModelStopReason::Unrecognized => "ModelStopUnrecognized",
     }
+}
+
+fn paused_output() -> ModelOutput {
+    ModelOutput::new(
+        ModelResponse {
+            items: vec![ModelItem::new(ModelItemContent::Parts(vec![
+                ContentPart::Text(TextPayload::new("paused body")),
+                ContentPart::Sealed(SealedPart::new(
+                    "anthropic_messages",
+                    serde_json::json!({"type":"server_tool_use","id":"srv_1","name":"search","input":{"q":"x"}}),
+                )),
+            ]))],
+        },
+        ModelStopReason::PauseTurn,
+    )
 }
 
 fn cause(out: &TurnOutcome) -> &TurnInterruption {
@@ -31,6 +47,7 @@ async fn every_stop_reason_is_committed_or_reported_whole() {
     for reason in [
         ModelStopReason::EndTurn,
         ModelStopReason::ToolUse,
+        ModelStopReason::PauseTurn,
         ModelStopReason::MaxTokens,
         ModelStopReason::Refusal,
         ModelStopReason::ContextWindowExceeded,
@@ -40,13 +57,22 @@ async fn every_stop_reason_is_committed_or_reported_whole() {
         output.stop_reason = reason;
         output.raw_stop_reason = Some("wire-value".into());
         output.usage = Some(ModelUsage::new(7, 3));
-        let gateway = RecordingGateway::scripted(vec![Ok(output)]);
+        let outputs = if reason == ModelStopReason::PauseTurn {
+            vec![Ok(output), Ok(endturn_output("after pause"))]
+        } else {
+            vec![Ok(output)]
+        };
+        let gateway = RecordingGateway::scripted(outputs);
         let out = runner_with(gateway, vec![])
             .run(TurnId::new("terminal"), Context::new(), options(), ctrl())
             .await;
         match outcome_of(reason) {
             "commit" => {
                 assert!(matches!(out.result, TurnResult::Completed { .. }));
+            }
+            "pause" => {
+                assert!(matches!(out.result, TurnResult::Completed { .. }));
+                assert_eq!(out.context.blocks().len(), 2);
             }
             "tool round" => {
                 // ToolUse with no declaration is a conversion failure carrying
@@ -90,6 +116,95 @@ async fn every_stop_reason_is_committed_or_reported_whole() {
             }
         }
     }
+}
+
+/// A paused server-side tool loop commits its output and continues on the
+/// next model round until a normal end, while the sealed material replays
+/// unchanged and the invocation round advances.
+#[tokio::test]
+async fn pause_turn_commits_sealed_output_and_continues_until_end_turn() {
+    let gateway =
+        RecordingGateway::scripted(vec![Ok(paused_output()), Ok(endturn_output("final"))]);
+    let out = runner_with(gateway.clone(), vec![])
+        .run(TurnId::new("pause"), input("hello"), options(), ctrl())
+        .await;
+    let TurnResult::Completed { final_output } = out.result else {
+        panic!("expected completion, got {:?}", out.result)
+    };
+    assert_eq!(final_output.response.text(), "final");
+    let requests = gateway.recorded.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].invocation_id.round_id, RoundId(0));
+    assert_eq!(requests[1].invocation_id.round_id, RoundId(1));
+    assert_eq!(out.context.blocks().len(), 3);
+    let BlockContent::Message { parts, .. } = out.context.blocks()[1].content() else {
+        panic!("paused output must commit as an assistant message")
+    };
+    assert!(matches!(
+        parts.last(),
+        Some(ContentPart::Sealed(sealed))
+            if sealed.format == "anthropic_messages"
+                && sealed.item["type"] == "server_tool_use"
+    ));
+    assert!(out.uncommitted_tool_batch.is_none());
+}
+
+/// The paused round counts against `max_model_rounds`: no extra model call
+/// is made once the limit is reached, and the committed paused output stays.
+#[tokio::test]
+async fn pause_turn_stops_at_max_model_rounds() {
+    let gateway = RecordingGateway::scripted(vec![
+        Ok(paused_output()),
+        Ok(endturn_output("never requested")),
+    ]);
+    let mut opts = options();
+    opts.limits.max_model_rounds = 1;
+    let out = runner_with(gateway.clone(), vec![])
+        .run(TurnId::new("pause-limit"), Context::new(), opts, ctrl())
+        .await;
+    assert!(matches!(
+        cause(&out),
+        TurnInterruption::MaxModelRounds { limit: 1, .. }
+    ));
+    assert_eq!(gateway.recorded.lock().unwrap().len(), 1);
+    assert_eq!(out.context.blocks().len(), 1);
+    assert!(out.uncommitted_tool_batch.is_none());
+}
+
+/// A stop observed after the paused output is committed ends the run before
+/// another model round is requested.
+#[tokio::test]
+async fn pause_turn_honors_cancellation_after_commit() {
+    let gateway = RecordingGateway::scripted(vec![
+        Ok(paused_output()),
+        Ok(endturn_output("never requested")),
+    ]);
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    let mut opts = options();
+    opts.observer = Some(std::sync::Arc::new(move |event| {
+        if matches!(event, RunEvent::BlocksCommitted { .. }) {
+            cancel.cancel();
+        }
+    }));
+    let out = runner_with(gateway.clone(), vec![])
+        .run(
+            TurnId::new("pause-cancel"),
+            Context::new(),
+            opts,
+            CallControl::new(token, None),
+        )
+        .await;
+    assert!(matches!(
+        cause(&out),
+        TurnInterruption::Cancelled {
+            invocation_id: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(gateway.recorded.lock().unwrap().len(), 1);
+    assert_eq!(out.context.blocks().len(), 1);
+    assert!(out.uncommitted_tool_batch.is_none());
 }
 
 /// The provider's stop value is text of any length and content. It reaches

@@ -85,6 +85,14 @@ pub struct GenerationOptions {
     /// corrective retry stay host-side. `None` omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<serde_json::Value>,
+    /// Provider-defined server-side tool declarations passed through to the
+    /// protocol's `tools` array, appended after any client [`crate::ToolDefinition`]
+    /// the frame offers. Each entry must be a non-empty JSON object; the host
+    /// owns every protocol- and model-specific tool name, shape and URL.
+    /// Server-side tools never enter the context's client tool state and are
+    /// not invoked by the runtime. An empty list omits the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_tools: Vec<serde_json::Value>,
 }
 
 impl GenerationOptions {
@@ -118,6 +126,12 @@ impl GenerationOptions {
     /// Sets the JSON Schema the final response should satisfy.
     pub fn with_output_schema(mut self, output_schema: serde_json::Value) -> Self {
         self.output_schema = Some(output_schema);
+        self
+    }
+
+    /// Replaces the provider-defined server-side tool declarations.
+    pub fn with_extra_tools(mut self, extra_tools: Vec<serde_json::Value>) -> Self {
+        self.extra_tools = extra_tools;
         self
     }
 }
@@ -218,6 +232,57 @@ impl ReasoningPayload {
     }
 }
 
+/// One read-only citation observation extracted from a provider's text
+/// annotations or citations. It never changes the response text or the sealed
+/// wire material replayed on later turns; it is display-only.
+///
+/// Serializable for logs and tests; the serialized form is not part of the
+/// stable set and may change in any release.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Citation {
+    /// The wire annotation or citation type, verbatim when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// A reference URL, when the provider supplied one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A display title or document title, when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The quoted source text, when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cited_text: Option<String>,
+    /// A zero-based start position in the cited text, when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_index: Option<usize>,
+    /// A zero-based end position in the cited text, when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_index: Option<usize>,
+}
+
+/// Lifecycle phase of a server-side tool call observed on a stream.
+///
+/// More phases may be added; a match needs a wildcard arm. The value is
+/// display-only and never authoritative: the complete output is in
+/// [`StreamDelta::Done`].
+///
+/// Serializable for logs and tests; the serialized form is not part of the
+/// stable set and may change in any release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ServerToolStatus {
+    /// The provider started the server-side tool call.
+    Started,
+    /// The call is running.
+    InProgress,
+    /// The provider is searching or retrieving for the call.
+    Searching,
+    /// The call completed and produced a result.
+    Completed,
+}
+
 /// The gateway result envelope. Pure response conversion consumes neither
 /// this value nor its usage and reasoning; execution consumers retain them.
 ///
@@ -239,9 +304,14 @@ pub struct ModelOutput {
     pub raw_stop_reason: Option<String>,
     /// Structured reasoning payload, when the provider emitted one.
     pub reasoning: Option<ReasoningPayload>,
+    /// Read-only citation observations in wire order, extracted from message
+    /// annotations or text citations. Empty when the provider sent none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<Citation>,
 }
 impl ModelOutput {
-    /// An output with its response and stop reason; usage, the raw stop value and reasoning start absent.
+    /// An output with its response and stop reason; usage, the raw stop value,
+    /// reasoning and citations start absent.
     pub fn new(response: ModelResponse, stop_reason: ModelStopReason) -> Self {
         Self {
             response,
@@ -249,6 +319,7 @@ impl ModelOutput {
             usage: None,
             raw_stop_reason: None,
             reasoning: None,
+            citations: Vec::new(),
         }
     }
 }
@@ -503,6 +574,24 @@ pub enum StreamDelta {
         name_delta: Option<String>,
         /// Incremental fragment of the call's JSON arguments.
         arguments_delta: Option<String>,
+    },
+    /// A read-only observation of a provider-executed server-side tool call.
+    /// It is display-only: the authoritative result and any replay material
+    /// stay in `Done`, and server-side calls never enter the client tool
+    /// batch.
+    ServerToolDelta {
+        /// Ordinal of this server-side call among the stream's server-side
+        /// tool calls, assigned in first-seen order.
+        call_index: usize,
+        /// Provider-issued identifier, when disclosed.
+        provider_call_id: Option<String>,
+        /// Provider tool name or item type, verbatim (for example a
+        /// protocol item type or a named server tool).
+        tool_name: String,
+        /// Lifecycle phase reported by the provider.
+        status: ServerToolStatus,
+        /// Optional display-only fragment, such as streamed argument JSON.
+        detail: Option<String>,
     },
     /// A mid-stream token-usage observation.
     Usage(ModelUsage),

@@ -7,7 +7,7 @@
 use causa_kernel::{GenerationOptions, ModelInvokeError, ModelInvokeErrorKind};
 use serde_json::{Map, Value};
 
-fn invalid(message: &str) -> ModelInvokeError {
+fn invalid(message: impl Into<String>) -> ModelInvokeError {
     ModelInvokeError::new(ModelInvokeErrorKind::InvalidRequest, message)
 }
 
@@ -28,16 +28,37 @@ fn validate_bounds(
     Ok(())
 }
 
+fn validate_extra_tools(generation: &GenerationOptions) -> Result<(), ModelInvokeError> {
+    for (index, tool) in generation.extra_tools.iter().enumerate() {
+        match tool.as_object() {
+            Some(object) if !object.is_empty() => {}
+            Some(_) => {
+                return Err(invalid(format!(
+                    "extra_tools[{index}] must be a non-empty JSON object"
+                )));
+            }
+            None => {
+                return Err(invalid(format!(
+                    "extra_tools[{index}] must be a JSON object"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::translation) fn validate_openai(
     generation: &GenerationOptions,
 ) -> Result<(), ModelInvokeError> {
-    validate_bounds(generation, 2.0)
+    validate_bounds(generation, 2.0)?;
+    validate_extra_tools(generation)
 }
 
 pub(in crate::translation) fn validate_anthropic(
     generation: &GenerationOptions,
 ) -> Result<(), ModelInvokeError> {
     validate_bounds(generation, 1.0)?;
+    validate_extra_tools(generation)?;
     // Anthropic requires `max_tokens`; thinking counts toward it and is on by
     // default on current models, so the adapter invents no ceiling on the
     // host's spend.

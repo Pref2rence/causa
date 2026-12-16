@@ -43,6 +43,17 @@
 //!   key name, and `output_schema` is kept whole: a key beside the schema
 //!   is merged, a key inside it is not. An Anthropic `thinking` object is
 //!   sent this way.
+//! - **Server-side tools**:
+//!   [`causa_kernel::GenerationOptions::extra_tools`] carries host-chosen
+//!   provider tool declarations verbatim. Every renderer appends them after
+//!   the client tools in `tools` and rejects entries that are not non-empty
+//!   JSON objects before any HTTP. They never enter `ToolChange` state or the
+//!   client tool batch; sealed items keep server calls and results for replay,
+//!   and streams report them only as read-only
+//!   [`causa_kernel::StreamDelta::ServerToolDelta`] observations.
+//! - **Citations**: Responses `output_text.annotations` and Anthropic
+//!   `text.citations` project into [`causa_kernel::ModelOutput::citations`] for
+//!   display without changing response text or replayed wire material.
 //! - **Structured outputs**: `output_schema` renders as `response_format` on
 //!   Chat and `text.format` on Responses; the Anthropic adapter rejects it.
 //! - **Prompt cache directives**: [`causa_kernel::CacheDirective::StablePrefix`]
@@ -50,7 +61,9 @@
 //!   providers cache automatically server-side, treating the directive as a no-op.
 //! - **Stop values**: Anthropic maps wire `stop_reason`, Chat maps `finish_reason`,
 //!   and Responses maps `status` (or `status.reason` when status is `incomplete`
-//!   and carries a reason).
+//!   and carries a reason). Anthropic `pause_turn` maps to
+//!   [`causa_kernel::ModelStopReason::PauseTurn`]; other unknown values map to
+//!   [`causa_kernel::ModelStopReason::Unrecognized`].
 
 #![deny(unsafe_code)]
 #![deny(missing_docs)]

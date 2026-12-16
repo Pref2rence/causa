@@ -99,12 +99,14 @@ impl TurnRunner {
                     output: &output,
                 },
             );
-            // Only EndTurn and ToolUse are committed and continued. Every
-            // other reason returns the complete uncommitted output, and is
-            // selected before the stop check so a stop raised by the observer
-            // cannot replace it. No wildcard arm is needed.
+            // EndTurn, ToolUse and PauseTurn commit their output. Every other
+            // reason returns the complete uncommitted output, and is selected
+            // before the stop check so a stop raised by the observer cannot
+            // replace it. No wildcard arm is needed.
             match output.stop_reason {
-                ModelStopReason::EndTurn | ModelStopReason::ToolUse => {}
+                ModelStopReason::EndTurn
+                | ModelStopReason::ToolUse
+                | ModelStopReason::PauseTurn => {}
                 ModelStopReason::MaxTokens => {
                     return interrupted(
                         TurnInterruption::ModelMaxTokens {
@@ -167,6 +169,16 @@ impl TurnRunner {
                     },
                     None,
                 );
+            }
+            // A paused server-side tool loop has no client call to dispatch:
+            // submit the committed output and continue while the round limit
+            // and control plane allow it.
+            if output.stop_reason == ModelStopReason::PauseTurn && batch.calls().is_empty() {
+                if let Some(cause) = stopped(control, Some(&invocation_id)) {
+                    return interrupted(cause, None);
+                }
+                round += 1;
+                continue;
             }
             let declared_this_round = batch.calls().len();
             let total = u32::try_from(declared_this_round)

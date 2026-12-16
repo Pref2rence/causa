@@ -21,6 +21,18 @@ that reads only the older `max_tokens`, `with_max_tokens_field` sends the
 limit under that name instead; only one of the two is sent. Anthropic requests
 must set `max_tokens`; that adapter supplies no default.
 
+`GenerationOptions::extra_tools` carries provider-defined server-side tool
+declarations verbatim, such as a web search tool. Each protocol appends them
+after the client tools in `tools` and rejects entries that are not non-empty
+JSON objects before HTTP; they never enter the context's client tool state or
+the runner's tool batch. Server tool calls and results in a response stay
+sealed so later turns replay them verbatim. Streams report their progress as
+read-only `StreamDelta::ServerToolDelta`, and Anthropic `pause_turn` maps to
+`ModelStopReason::PauseTurn`, which the runner continues within its model-round
+limit. `ModelOutput::citations` holds read-only citation fields extracted from
+Responses annotations and Anthropic text citations without changing the text
+or replayed wire material.
+
 Reasoning items that have to be echoed back are stored as sealed parts:
 Anthropic `thinking` (with its signature) and `redacted_thinking`, Responses
 `reasoning` items, and Chat `reasoning_content` are carried uninterpreted and

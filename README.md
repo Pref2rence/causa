@@ -119,6 +119,16 @@ decides which servers and models receive which options. One of them,
 `with_max_tokens_field`, sends the Chat output limit as `max_tokens` for a
 server that reads only that name.
 
+Provider-hosted tools such as server-side web search are declared per request
+in `GenerationOptions::extra_tools`. All three protocols append them beside
+client tools and reject malformed entries before HTTP; streams report their
+progress as read-only `StreamDelta::ServerToolDelta`, and the sealed calls and
+results replay verbatim. Anthropic `pause_turn` maps to
+`ModelStopReason::PauseTurn`, so the runner continues a paused server-side
+tool loop within its model-round limit, and `ModelOutput::citations` exposes
+reference metadata from Responses annotations and Anthropic citations without
+changing text or replay.
+
 See the [streaming guide](https://causa.inceptae.com/guides/stream-output/)
 for events and limits, and the
 [crate guide](https://causa.inceptae.com/reference/crates/)
