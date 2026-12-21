@@ -69,6 +69,8 @@ pub struct KernelHttpGateway<C: KernelGatewayConfig> {
     api_key: String,
     config: C,
     media_resolver: Option<Arc<dyn MediaResolver>>,
+    /// Extra HTTP headers applied before protocol auth/version headers.
+    extra_headers: Vec<(String, String)>,
     /// Inline media ceilings per kind, in decoded bytes (base64 is ~4/3 of
     /// this); payloads beyond their kind's ceiling degrade to placeholders
     /// like resolver misses. Default: 5 MiB for each kind, the documented
@@ -84,6 +86,7 @@ impl<C: KernelGatewayConfig> std::fmt::Debug for KernelHttpGateway<C> {
             .field("protocol", &C::PROTOCOL.as_str())
             .field("path", &C::PATH)
             .field("media_resolver", &self.media_resolver.is_some())
+            .field("extra_headers", &self.extra_headers.len())
             .field("inline_media_ceilings", &self.inline_media_ceilings)
             .field("stream_limits", &self.stream_limits)
             .finish_non_exhaustive()
@@ -97,6 +100,7 @@ impl<C: KernelGatewayConfig> Clone for KernelHttpGateway<C> {
             api_key: self.api_key.clone(),
             config: self.config.clone(),
             media_resolver: self.media_resolver.clone(),
+            extra_headers: self.extra_headers.clone(),
             inline_media_ceilings: self.inline_media_ceilings,
             stream_limits: self.stream_limits,
         }
@@ -112,6 +116,7 @@ impl<C: KernelGatewayConfig> KernelHttpGateway<C> {
             api_key: api_key.into(),
             config: C::default(),
             media_resolver: None,
+            extra_headers: Vec::new(),
             inline_media_ceilings: InlineMediaCeilings::default(),
             stream_limits: StreamLimits::default(),
         }
@@ -173,6 +178,48 @@ impl<C: KernelGatewayConfig> KernelHttpGateway<C> {
     pub fn with_stream_limits(mut self, limits: StreamLimits) -> Self {
         self.stream_limits = limits;
         self
+    }
+
+    /// Append a custom HTTP header sent on every `invoke` and `stream` request.
+    ///
+    /// Custom headers are applied before protocol-specific headers so
+    /// authentication and version headers cannot be overridden. Calling this
+    /// twice with the same header name keeps the later value. Invalid header
+    /// names or values fail before the request is sent as a `Permanent` error.
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        let name = name.into();
+        let value = value.into();
+        if let Some((_, existing)) = self
+            .extra_headers
+            .iter_mut()
+            .find(|(existing_name, _)| existing_name.eq_ignore_ascii_case(&name))
+        {
+            *existing = value;
+        } else {
+            self.extra_headers.push((name, value));
+        }
+        self
+    }
+
+    fn prepare_request(&self, accept_sse: bool) -> reqwest::RequestBuilder {
+        let mut req = self
+            .config
+            .decorate_request(self.core.post(), &self.api_key);
+        for (name, value) in &self.extra_headers {
+            let reserved = name.eq_ignore_ascii_case("authorization")
+                || name.eq_ignore_ascii_case("x-api-key")
+                || name.eq_ignore_ascii_case("anthropic-version")
+                || name.eq_ignore_ascii_case("anthropic-beta")
+                || name.eq_ignore_ascii_case("content-type")
+                || (accept_sse && name.eq_ignore_ascii_case("accept"));
+            if !reserved {
+                req = req.header(name, value);
+            }
+        }
+        if accept_sse {
+            req = req.header(reqwest::header::ACCEPT, "text/event-stream");
+        }
+        req
     }
 
     /// Shared media resolution and request validation for both call entrances.
@@ -387,11 +434,7 @@ impl<C: KernelGatewayConfig> ModelGateway for KernelHttpGateway<C> {
             let mut body = self.render_request(request)?;
             configure_stream_request(C::PROTOCOL, &mut body)?;
             check_control(control)?;
-            let req = self
-                .config
-                .decorate_request(self.core.post(), &self.api_key)
-                .header(reqwest::header::ACCEPT, "text/event-stream")
-                .json(&body);
+            let req = self.prepare_request(true).json(&body);
             let response = establish_stream(req, control, C::PROTOCOL).await?;
             Ok(model_stream(response, decoder, control.clone()))
         }
@@ -418,10 +461,7 @@ impl<C: KernelGatewayConfig> ModelGateway for KernelHttpGateway<C> {
             check_control(control)?;
             let body = self.render_request(request)?;
             check_control(control)?;
-            let req = self
-                .config
-                .decorate_request(self.core.post(), &self.api_key)
-                .json(&body);
+            let req = self.prepare_request(false).json(&body);
             let response = send_with_control(req, control).await?;
             finish_response(response, C::PROTOCOL, |v| self.config.parse(v))
         }

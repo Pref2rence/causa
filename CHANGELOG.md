@@ -12,6 +12,19 @@ format without a compatibility adapter or data converter. In the earlier
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-21
+
+### Added
+
+- `KernelHttpGateway::with_header(name, value)` attaches custom HTTP headers to
+  both `invoke` and `stream` requests across all three protocols (`Anthropic`,
+  `OpenAI Chat Completions`, and `OpenAI Responses`). Duplicate names replace
+  earlier values case-insensitively, protocol/authentication headers
+  (`authorization`, `x-api-key`, `anthropic-version`, `anthropic-beta`,
+  `content-type`, and `accept` on `stream`) are protected, `Debug` hides
+  header values, and invalid headers fail with `ModelInvokeErrorKind::Permanent`
+  before any HTTP request is sent.
+
 ## [0.4.0] - 2026-12-16
 
 ### Breaking

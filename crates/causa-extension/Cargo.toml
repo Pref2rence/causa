@@ -12,7 +12,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-causa-kernel = { path = "../causa-kernel", version = "0.4.0" }
+causa-kernel = { path = "../causa-kernel", version = "0.4.1" }
 async-trait = { workspace = true }
 # Decoding MCP image content to raw bytes for host-side media ingest.
 base64 = { version = "0.22", optional = true }
@@ -43,7 +43,7 @@ harness = false
 required-features = ["mcp"]
 
 [dev-dependencies]
-causa-runtime = { path = "../causa-runtime", version = "0.4.0" }
+causa-runtime = { path = "../causa-runtime", version = "0.4.1" }
 uuid.workspace = true
 axum = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util", "rt-multi-thread", "macros", "time"] }
