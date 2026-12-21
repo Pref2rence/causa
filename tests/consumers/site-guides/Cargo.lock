@@ -107,7 +107,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "causa"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "causa-extension",
  "causa-kernel",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "causa-extension"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "causa-kernel"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "futures-core",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "causa-protocol"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "causa-kernel",
  "serde",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "causa-provider"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "causa-kernel",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "causa-runtime"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "async-trait",
  "causa-kernel",
